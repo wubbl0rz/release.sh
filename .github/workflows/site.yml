@@ -1,0 +1,35 @@
+# The site of GitHub Pages of a project: its apt and dnf repositories. example/release.yml calls it.
+# No secrets. Actions by commit, at least 7 days old.
+name: site
+on:
+  workflow_call:
+    inputs:
+      tag: {type: string, required: true}
+      script: {type: string, required: true}
+permissions: {}
+jobs:
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # by hand: the scripts of the branch, else a bug in those of the tag could not be fixed
+          ref: ${{ github.event_name == 'release' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
+      - run: '"$SCRIPT" publish site "$TAG" "$RUNNER_TEMP/site"'
+        env:
+          TAG: ${{ inputs.tag }}
+          SCRIPT: ${{ inputs.script }}
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

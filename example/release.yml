@@ -1,0 +1,35 @@
+# When a release is published, its repositories go to GitHub Pages. By hand for one that failed:
+# gh workflow run release.yml -f tag=v1.4.2
+# Once: Settings, Pages, Source: GitHub Actions; Settings, Environments, github-pages: allow tags v*.
+name: release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: v1.4.2
+        required: true
+permissions: {}
+concurrency:
+  group: release
+jobs:
+  site:
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: wubbl0rz/release.sh/.github/workflows/site.yml@0000000000000000000000000000000000000000 # release.sh
+    with:
+      tag: ${{ github.event.release.tag_name || inputs.tag }}
+      script: scripts/release.sh
+  container: # only with "program" in release.conf
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: wubbl0rz/release.sh/.github/workflows/container.yml@0000000000000000000000000000000000000000 # release.sh
+    with:
+      tag: ${{ github.event.release.tag_name || inputs.tag }}
+      script: scripts/release.sh
