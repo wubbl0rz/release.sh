@@ -13,4 +13,6 @@ scripts/release.sh update
 
 `scripts/release.sh update` also takes a newer release.sh later.
 
+A release is `scripts/release.sh`. It prints what to do and waits for it: 1. sign, 2. push, 3. publish. Stopped with Ctrl+C, it goes on there when it runs again.
+
 GPL-3.0-only, see [LICENSE](LICENSE).

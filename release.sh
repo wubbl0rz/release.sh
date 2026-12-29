@@ -33,6 +33,7 @@ url=https://github.com/$repo
 tool=https://github.com/wubbl0rz/release.sh
 pages=https://${repo%/*}.github.io/${repo#*/}
 releases=${RELEASES:-$url/releases/download} # another place in a rehearsal
+via=${RELEASE_VIA:-$(hostname).vmchamp}
 pattern='[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?'
 
 sorted() { sed 's/^v//; s/-/~/' | sort -V | sed 's/~/-/'; } # versions, the newest last
@@ -83,7 +84,11 @@ run() {
 	(set -e; "$@") >"$log" 2>&1
 	failed=$?
 	set -e
-	[ $failed = 0 ] || tail -n 40 "$log" >&2
+	[ $failed = 0 ] && return
+	mkdir -p dist
+	cp "$log" dist/failed.log
+	tail -n 40 "$log" >&2
+	echo "all of it is in dist/failed.log" >&2
 }
 build() { # TARGET ARG...: of the commit, never of the working tree
 	local target=$1
@@ -126,14 +131,20 @@ elif [ -z "$version" ]; then
 fi
 [[ $version =~ ^$pattern$ ]] || die "no version: $version"
 tag=v$version out=dist/v$version work=dist/.work-v$version
-branch=$(git branch --show-current) via=${RELEASE_VIA:-$(hostname).vmchamp}
+branch=$(git branch --show-current)
+section() { # NAME FILE: the text below "## NAME"
+	awk -v h="$1" '/^## / { on = ($2 == h || $2 == "v" h); next } on' "$2" | sed '/./,$!d'
+}
+
+# signed already, by a run before this one: only the push and the rest are missing
+if [ "$branch" ] && [ -d "$out" ] && [ "$(cat "dist/.signed-$tag" 2>/dev/null)" = "$(git rev-parse HEAD)" ]; then
+	. "$here/push.sh"
+	exit
+fi
 
 # --- checks, all problems at once ---
 problems=()
 wrong() { problems+=("$*"); }
-section() { # NAME FILE: the text below "## NAME"
-	awk -v h="$1" '/^## / { on = ($2 == h || $2 == "v" h); next } on' "$2" | sed '/./,$!d'
-}
 [ -z "$(git status --porcelain)" ] || wrong "there are changes that are not committed"
 [ "$branch" ] || wrong "HEAD is on no branch"
 if [ "$here_tag" = "$version" ]; then
@@ -280,59 +291,6 @@ docker run --rm --network none --cap-drop ALL --user "$(id -u):$(id -g)" -e HOME
 	-v "$here:$here:ro" -v "$PWD:$PWD" -w "$PWD" --entrypoint bash release.sh-repo \
 	"$here/release.sh" publish site "$tag" "$PWD/$work/checked" >"$log" 2>&1 || { cat "$log" >&2; die "GitHub would refuse this release"; }
 rm -rf "$work"
-
-section "$version" "${changelogs[-1]}" >"dist/notes-$tag.md"
-[ ${#changelogs[@]} = 1 ] || printf '\n---\n\nAll changes: [CHANGELOG.md](%s/blob/%s/CHANGELOG.md)\n' "$url" "$tag" >>"dist/notes-$tag.md"
-
-cat >"dist/publish-$tag.sh" <<END
-( set -e
-  d=\$(mktemp -d); trap 'rm -rf "\$d"' EXIT
-  scp -qr '$via:$PWD/$out' '$via:$PWD/dist/notes-$tag.md' "\$d/"
-  gh release create $tag --repo $repo --verify-tag --title '$title $version' --notes-file "\$d/notes-$tag.md" "\$d/$tag"/*
-  echo 'GitHub makes the repositories now, some minutes. Waiting until people get $version ...'
-  n=0; until curl -fsS $pages/deb/Packages | grep -qF '_${version}_'; do n=\$((n + 1)); [ \$n -lt 90 ] || { echo 'ERROR: the public repositories still have the old version: $url/actions' >&2; exit 1; }; sleep 10; done
-  echo 'the public repositories have $version'
-)
-END
+git rev-parse HEAD >"dist/.signed-$tag"
 echo "all signed by $fpr"
-echo
-ls -lh "$out" | awk 'NR > 1 { print "  " $5 "\t" $9 }'
-echo
-echo "2. Publish. Push here, then paste the rest on the machine with your GitHub login:"
-echo
-echo "  git push origin $branch $tag"
-echo
-cat "dist/publish-$tag.sh"
-
-if [ "$aur" ]; then
-	# pacman: 0.1.0beta.1 is older than 0.1.0. "@sha256 FILE@" becomes the checksum of a file of the release.
-	to=dist/aur-$tag
-	rm -rf "$to"
-	mkdir "$to"
-	for f in $(ls -A "$aur"); do
-		sed "s/@VERSION@/$version/g; s/@PKGVER@/${version/-/}/g" "$aur/$f" | awk '
-			NR == FNR { sum[$2] = $1; next }
-			{
-				while (match($0, /@sha256 [^@]*@/)) {
-					f = substr($0, RSTART + 8, RLENGTH - 9)
-					if (!(f in sum)) { print "no " f >"/dev/stderr"; exit 1 }
-					$0 = substr($0, 1, RSTART - 1) sum[f] substr($0, RSTART + RLENGTH)
-				}
-				print
-			}' "$out/SHA256SUMS" - >"$to/$f"
-	done
-	package=$(sed -n 's/^pkgname=//p' "$aur/PKGBUILD")
-	cat <<-END
-
-		3. The AUR, after 2, on the machine with your AUR key:
-
-		( set -e
-		  d=\$(mktemp -d); trap 'rm -rf "\$d"' EXIT
-		  git clone -q ssh://aur@aur.archlinux.org/$package.git "\$d"
-		  scp -q$(for f in $(ls -A "$to"); do printf " '%s'" "$via:$PWD/$to/$f"; done) "\$d/"
-		  cd "\$d"; git add -A; git commit -qm '$title $version'; git push
-		)
-	END
-fi
-echo
-echo "At the end: release.sh live installs $version from the public addresses."
+. "$here/push.sh"

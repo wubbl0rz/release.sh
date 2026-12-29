@@ -1,6 +1,6 @@
 # release.sh rehearse: two whole releases of HEAD with throwaway keys, "published" in a folder and
-# installed from there in containers. What release.sh prints for the other machine runs as printed; only
-# scp, gh and minisign are other ones there.
+# installed from there in containers. What release.sh prints runs as printed; only scp, gh and minisign are
+# other ones, and git takes a folder for GitHub.
 #
 #	release.sh rehearse
 #	release.sh rehearse again [IMAGE...]    only the installations, of the releases that are there
@@ -84,6 +84,11 @@ END
 	mkdir -p docs
 	printf '%s\nword-%s-%s\n' "$(git rev-list --max-parents=0 HEAD)" $RANDOM $RANDOM >docs/public.conf
 	printf '/docs/public.conf\n/dist/\n' >>.git/info/exclude
+	git init -q --bare "$top/github.git"
+	git remote add origin "$url"
+	git config "url.$top/github.git.insteadOf" "$url"
+	there git config --global "url.$top/github.git.insteadOf" "git@github.com:$repo.git"
+	there git config --global "url./.insteadOf" "$via:/"
 
 	for i in 1 2; do
 		read -r version _ <<<"$(next "$last")"
@@ -94,6 +99,10 @@ END
 		(
 			until [ -f "dist/.work-v$version/sign.sh" ]; do sleep 1; done
 			there bash "dist/.work-v$version/sign.sh"
+			# the first release gets pushed from here, the second one from the other machine
+			until push=$(grep -E '^  (git push|\( set -e;.* push) ' "$top/release-$version.log" | sed -n "${i}p" | grep .); do sleep 1; done
+			! there bash "dist/publish-v$version.sh" || exit 1 # not before the push
+			there bash -c "$push"
 		) >"$top/sign-$version.log" 2>&1 &
 		signer=$!
 		bash "$here/release.sh" --yes "$version" >"$top/release-$version.log" 2>&1 || { tail -n 40 "$top/release-$version.log" "$top/sign-$version.log"; die "the release failed"; }
