@@ -40,8 +40,40 @@ jobs:
             -t "$image:${TAG#v}" -t "$image:latest" --push --metadata-file "$RUNNER_TEMP/image.json" "$RUNNER_TEMP/programs"
           echo "image=$image" >>"$GITHUB_OUTPUT"
           echo "digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/image.json")" >>"$GITHUB_OUTPUT"
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      # for some minutes GHCR now and then does not know what was just pushed, and the attestation fails
+      - env:
+          IMAGE: ${{ steps.push.outputs.image }}@${{ steps.push.outputs.digest }}
+        run: |
+          row=0
+          until [ $row = 5 ] || [ $SECONDS -gt 180 ]; do
+            if timeout 20 docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then row=$((row + 1)); else row=0; fi
+            sleep 5
+          done
+          [ $row = 5 ] || echo "::warning::GHCR does not always know $IMAGE after 3 minutes"
+      - id: attest
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.push.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+      - if: steps.attest.outcome == 'failure'
+        run: sleep 120
+      - id: again
+        if: steps.attest.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      # only the copy at GHCR may be missing, the attestation at GitHub not
+      - if: steps.again.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/attestations/$DIGEST" --jq '.attestations[0].bundle.mediaType' | grep .
+          text="The attestation of the container is at GitHub, but its copy at GHCR is missing. The container itself is fine."
+          echo "::warning::$text"
+          echo "$text" >>"$GITHUB_STEP_SUMMARY"
